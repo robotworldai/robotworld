@@ -143,7 +143,7 @@ ls tasks
 
 ## 💬 社区交流
 
-扫码加入 RobotWorld 社区微信群。此群码在 **2026 年 12 月 4 日**前有效。
+扫码加入 RobotWorld 社区微信群
 
 <p align="center">
   <a href="docs/images/robotworld-community.png"><img src="docs/images/robotworld-community.png" width="220" alt="RobotWorld 社区微信群二维码"></a>
