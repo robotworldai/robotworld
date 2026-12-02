@@ -143,7 +143,7 @@ Simulator code and data retain their upstream licences. To regenerate a package 
 
 ## 💬 Community
 
-Scan to join the RobotWorld WeChat group. This invitation is valid before **December 4, 2026**.
+Scan to join the RobotWorld WeChat group. 
 
 <p align="center">
   <a href="docs/images/robotworld-community.png"><img src="docs/images/robotworld-community.png" width="220" alt="RobotWorld community invitation QR code"></a>
