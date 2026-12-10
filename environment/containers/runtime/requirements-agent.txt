@@ -1,0 +1,12 @@
+# Explicit Python dependencies for the isolated agent runtime sandbox.
+# Bake these into custom Docker agent images (`WORLD_AGENT_BACKEND=docker`).
+# For the default bubblewrap backend (`WORLD_AGENT_BACKEND=bubblewrap`),
+# install the matching Debian/Ubuntu system packages under `/usr/lib/python3/dist-packages`
+# (see `environment/containers/runtime/README.md` and `docs/DEPLOYMENT.md`),
+# because bwrap isolates PATH to `/usr/bin:/bin` and does not mount `.venv` or `/usr/local`.
+numpy>=1.26
+pillow>=10
+opencv-python-headless>=4.8
+scipy>=1.11
+matplotlib>=3.8
+imageio>=2.31

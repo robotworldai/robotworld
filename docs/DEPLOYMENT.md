@@ -14,12 +14,13 @@ Install:
 - A C/C++ compiler, CMake, pkg-config, OpenSSL development headers, and Clang/libclang development libraries.
 - bubblewrap (`bwrap`) with usable user namespaces, plus FFmpeg/ffprobe for video inspection.
 
-For Debian/Ubuntu, the following installs common build tools after a suitable Python version is available. Docker, NVIDIA drivers/toolkit, and Rust must also be installed using their supported platform instructions.
+For Debian/Ubuntu, the following installs common build tools and the system Python libraries exposed inside the `bubblewrap` agent sandbox after a suitable Python version is available. Docker, NVIDIA drivers/toolkit, and Rust must also be installed using their supported platform instructions.
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y git git-lfs build-essential cmake pkg-config \
-  libssl-dev clang libclang-dev bubblewrap ffmpeg zstd python3-venv python3-dev
+  libssl-dev clang libclang-dev bubblewrap ffmpeg zstd python3-venv python3-dev \
+  python3-numpy python3-pil python3-opencv python3-scipy python3-matplotlib python3-imageio
 git lfs install
 python3 --version
 nvidia-smi
@@ -30,7 +31,7 @@ rustup --version
 bwrap --ro-bind / / --proc /proc --dev /dev /bin/true
 ```
 
-The bubblewrap command checks basic namespace availability. The actual agent sandbox must still pass its own runtime checks. Docker must be usable by the account running the benchmark, and NVIDIA Container Toolkit must expose the GPU inside containers. Allocate disk space for source snapshots, Rust builds, Docker layers, assets, and rollout videos. This source snapshot does not establish a universal minimum VRAM or disk requirement for all integrations.
+The bubblewrap command checks basic namespace availability. Because the agent sandbox (`environment/runtime/isolated_codex.py`) runs with `--clearenv`, `PATH=/usr/bin:/bin`, and read-only binds of `/usr/bin` and `/usr/lib` only (never the host `.venv` or `/usr/local`), agent shell scripts only see **system** Python packages under `/usr/lib/python3/dist-packages`. If you use the Docker agent backend (`WORLD_AGENT_BACKEND=docker`), bake `environment/containers/runtime/requirements-agent.txt` into the pinned agent image instead. The actual agent sandbox must still pass its own runtime checks. Docker must be usable by the account running the benchmark, and NVIDIA Container Toolkit must expose the GPU inside containers. Allocate disk space for source snapshots, Rust builds, Docker layers, assets, and rollout videos. This source snapshot does not establish a universal minimum VRAM or disk requirement for all integrations.
 
 ## 2. Clone and install the Python package
 
@@ -185,6 +186,7 @@ Use a streaming Responses-compatible service with image and tool support. The co
 
 ```bash
 python -m pytest
+python3 -m environment.runtime.isolated_codex --check-sandbox-deps
 bash scripts/run_robocasa.sh list
 ROLLOUTS=1 bash scripts/run_all.sh run --dry-run
 bash scripts/setup_handoff.sh docker --dry-run
@@ -193,7 +195,7 @@ bash scripts/setup_handoff.sh docker --dry-run
 bash scripts/run_robocasa.sh run --tasks CloseDrawer --rollouts 1 --batch install-check
 ```
 
-The first four commands check code and plans; they do not establish simulator readiness. Inspect the last command's `run.json`, event logs, and video. A valid robot-task failure still demonstrates a completed execution path; an infrastructure error requires investigation before scaling the campaign.
+The first five commands check code, agent sandbox Python dependencies, and plans; they do not establish simulator readiness. Inspect the last command's `run.json`, event logs, and video. A valid robot-task failure still demonstrates a completed execution path; an infrastructure error requires investigation before scaling the campaign.
 
 ## 9. Run, resume, and archive
 
@@ -213,6 +215,7 @@ Use the same model and evaluation settings when resuming. Preserve the complete 
 | Missing Isaac base image | Provision an authorised image or the matching snapshot before building dependent images. |
 | GPU unavailable inside Docker | Host driver, NVIDIA Container Toolkit, Docker runtime configuration, and GPU visibility. |
 | bubblewrap operation denied | User-namespace availability and the host's security policy. |
+| `ModuleNotFoundError` inside agent shell (`numpy`, `PIL`, `cv2`, `scipy`, `matplotlib`, `imageio`) | `bwrap` only mounts `/usr/bin` and `/usr/lib` (not `.venv` or `/usr/local`). Install the system `python3-*` packages listed in Step 1 (or bake `environment/containers/runtime/requirements-agent.txt` into your Docker agent image) and verify with `python3 -m environment.runtime.isolated_codex --check-sandbox-deps`. Set `WORLD_AGENT_REQUIRE_PYTHON_DEPS=1` to fail fast on startup. |
 | Asset hash mismatch | Correct asset revision, complete download, and matching source manifest. |
 | Runtime build failure | Pinned Rust toolchain, development libraries, network access, and `build.log`. |
 | Model endpoint or tool-call failure | Model permission and streaming Responses/image/tool support; check gateway routing. |

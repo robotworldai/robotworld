@@ -11,6 +11,14 @@ dependencies = ["numpy>=1.26", "pillow>=10"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "omegaconf>=2.3"]
+agent = [
+  "numpy>=1.26",
+  "pillow>=10",
+  "opencv-python-headless>=4.8",
+  "scipy>=1.11",
+  "matplotlib>=3.8",
+  "imageio>=2.31",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

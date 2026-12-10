@@ -9,11 +9,59 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
+import warnings
 
 from .codex_session import CodexSession
+
+
+# Python packages expected by agent-authored vision/geometry/control scripts
+# inside the isolated sandbox. Under bubblewrap (`--clearenv`, PATH=/usr/bin:/bin,
+# only /usr/bin and /usr/lib mounted), `/usr/bin/python3` sees system packages
+# under `/usr/lib/python3/dist-packages` rather than a host `.venv` or `/usr/local`.
+AGENT_SANDBOX_PYTHON_MODULES = ('numpy', 'PIL', 'cv2', 'scipy', 'matplotlib', 'imageio')
+AGENT_SANDBOX_APT_PACKAGES = (
+    'python3-numpy', 'python3-pil', 'python3-opencv',
+    'python3-scipy', 'python3-matplotlib', 'python3-imageio',
+)
+AGENT_SANDBOX_PIP_PACKAGES = (
+    'numpy', 'pillow', 'opencv-python-headless',
+    'scipy', 'matplotlib', 'imageio',
+)
+
+
+def check_sandbox_python_deps(cmd_prefix=None, *, modules=AGENT_SANDBOX_PYTHON_MODULES,
+                              python='/usr/bin/python3', timeout=15):
+    """Return missing Python module names inside the agent bubblewrap sandbox.
+
+    If `cmd_prefix` is None, builds a temporary read-only bubblewrap probe using
+    the same mount allowlist as `sandbox_command`.
+    """
+    probe = (
+        'import importlib.util, json; '
+        f'mods = {list(modules)!r}; '
+        'print(json.dumps([m for m in mods if importlib.util.find_spec(m) is None]))'
+    )
+    if cmd_prefix is None:
+        with tempfile.TemporaryDirectory(prefix='world-sandbox-check-') as tmp:
+            root = Path(tmp)
+            ws, obs, home = root / 'workspace', root / 'observations', root / 'home'
+            ws.mkdir(); obs.mkdir(); home.mkdir()
+            cmd = sandbox_command('/bin/true', ws, obs, home)
+            prefix = cmd[:cmd.index('/runtime/codex-app-server', cmd.index('--chdir'))]
+            return check_sandbox_python_deps(prefix, modules=modules, python=python, timeout=timeout)
+    result = subprocess.run(list(cmd_prefix) + [python, '-c', probe],
+                            capture_output=True, text=True, timeout=timeout)
+    if not isinstance(getattr(result, 'stdout', None), str) or not result.stdout.strip():
+        return []
+    if result.returncode != 0:
+        raise RuntimeError(
+            f'Agent sandbox Python probe failed (rc={result.returncode}): {result.stderr.strip()}'
+        )
+    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def external_sandbox_message(message):
@@ -132,8 +180,21 @@ class IsolatedCodex:
                 for override in self.image_audit.overrides:
                     self.command += ['-c', override]
             executable = self.command.index('/runtime/codex-app-server', self.command.index('--chdir'))
-            subprocess.run(self.command[:executable] + ['/bin/true'], check=True, timeout=10,
+            prefix = self.command[:executable]
+            subprocess.run(prefix + ['/bin/true'], check=True, timeout=10,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            missing = check_sandbox_python_deps(prefix)
+            if missing:
+                apt_cmd = 'sudo apt-get install -y ' + ' '.join(AGENT_SANDBOX_APT_PACKAGES)
+                msg = (
+                    'Agent bubblewrap sandbox is missing system Python modules '
+                    f'({", ".join(missing)}). Because bwrap isolates PATH to /usr/bin:/bin '
+                    'and mounts only /usr/bin and /usr/lib (not .venv or /usr/local), '
+                    f'install system packages on the host: {apt_cmd}'
+                )
+                if os.environ.get('WORLD_AGENT_REQUIRE_PYTHON_DEPS') == '1':
+                    raise RuntimeError(msg)
+                warnings.warn(msg, RuntimeWarning, stacklevel=2)
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
         return self
@@ -216,3 +277,30 @@ class IsolatedCodex:
                 self.image_audit.__exit__(None, None, None)
             if hasattr(self, 'temporary'):
                 self.temporary.cleanup()
+
+
+def _main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(
+        description='Verify the isolated agent bubblewrap sandbox environment.'
+    )
+    parser.add_argument(
+        '--check-sandbox-deps', action='store_true',
+        help='Verify that required agent Python modules are importable inside bwrap.',
+    )
+    args = parser.parse_args(argv)
+    if not args.check_sandbox_deps:
+        parser.print_help()
+        return 0
+    missing = check_sandbox_python_deps()
+    if missing:
+        apt_cmd = 'sudo apt-get install -y ' + ' '.join(AGENT_SANDBOX_APT_PACKAGES)
+        print(f'Missing agent sandbox Python modules: {", ".join(missing)}', file=sys.stderr)
+        print(f'Install system packages (visible to bwrap /usr/bin/python3): {apt_cmd}', file=sys.stderr)
+        return 1
+    print('Agent sandbox Python dependencies OK:', ', '.join(AGENT_SANDBOX_PYTHON_MODULES))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(_main())

@@ -104,3 +104,66 @@ def test_direct_mode_overrides_catalog_without_changing_source(tmp_path, monkeyp
             catalog = json.loads(instance.catalog.read_text())
             assert catalog['models'][0] == {'slug': 'custom-model', 'tool_mode': 'direct'}
             assert source.read_bytes() == before
+
+
+def test_agent_sandbox_python_dependency_manifest_is_consistent():
+    import tomllib
+    from environment.runtime.isolated_codex import (
+        AGENT_SANDBOX_APT_PACKAGES,
+        AGENT_SANDBOX_PIP_PACKAGES,
+        AGENT_SANDBOX_PYTHON_MODULES,
+    )
+    root = Path(__file__).resolve().parents[2]
+    assert AGENT_SANDBOX_PYTHON_MODULES == ('numpy', 'PIL', 'cv2', 'scipy', 'matplotlib', 'imageio')
+    assert len(AGENT_SANDBOX_APT_PACKAGES) == len(AGENT_SANDBOX_PYTHON_MODULES)
+    assert len(AGENT_SANDBOX_PIP_PACKAGES) == len(AGENT_SANDBOX_PYTHON_MODULES)
+
+    pyproject = tomllib.loads((root / 'pyproject.toml').read_text())
+    agent_extras = pyproject['project']['optional-dependencies']['agent']
+    req_lines = [
+        line.strip() for line in (root / 'environment/containers/runtime/requirements-agent.txt').read_text().splitlines()
+        if line.strip() and not line.strip().startswith('#')
+    ]
+    for pkg in AGENT_SANDBOX_PIP_PACKAGES:
+        assert any(dep.lower().startswith(pkg.lower()) for dep in agent_extras), pkg
+        assert any(dep.lower().startswith(pkg.lower()) for dep in req_lines), pkg
+
+    harbor_dockerfiles = sorted((root / 'tasks').glob('*/environment/Dockerfile'))
+    assert len(harbor_dockerfiles) == 84
+    for dockerfile in harbor_dockerfiles:
+        text = dockerfile.read_text().lower()
+        for pkg in AGENT_SANDBOX_PIP_PACKAGES:
+            assert pkg.lower() in text, f'{pkg} missing from {dockerfile}'
+
+
+def test_check_sandbox_python_deps_reports_missing_and_enforces_strict_mode(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from environment.runtime.isolated_codex import IsolatedCodex, check_sandbox_python_deps
+    from environment.runtime.codex_session import CodexSession
+    from scripts.configure_api import configure
+
+    fake_missing = SimpleNamespace(returncode=0, stdout='["cv2", "scipy"]\n', stderr='')
+    with patch('environment.runtime.isolated_codex.subprocess.run', return_value=fake_missing):
+        assert check_sandbox_python_deps(['bwrap']) == ['cv2', 'scipy']
+
+    auth = tmp_path / 'auth'
+    configure(auth, 'https://example.invalid/v1', 'custom-model')
+    monkeypatch.setenv('WORLD_MODEL_API_KEY', 'private-test-value')
+
+    out_warn = tmp_path / 'run-warn'; out_warn.mkdir()
+    with patch.object(CodexSession, 'verify_build', return_value={'binary': '/bin/true'}), \
+         patch('environment.runtime.isolated_codex.shutil.which', return_value='/usr/bin/bwrap'), \
+         patch('environment.runtime.isolated_codex.subprocess.run', return_value=fake_missing):
+        with pytest.warns(RuntimeWarning, match='cv2, scipy'):
+            with IsolatedCodex('unused', out_warn, auth):
+                pass
+
+    out_strict = tmp_path / 'run-strict'; out_strict.mkdir()
+    monkeypatch.setenv('WORLD_AGENT_REQUIRE_PYTHON_DEPS', '1')
+    with patch.object(CodexSession, 'verify_build', return_value={'binary': '/bin/true'}), \
+         patch('environment.runtime.isolated_codex.shutil.which', return_value='/usr/bin/bwrap'), \
+         patch('environment.runtime.isolated_codex.subprocess.run', return_value=fake_missing):
+        with pytest.raises(RuntimeError, match='python3-opencv'):
+            with IsolatedCodex('unused', out_strict, auth):
+                pass
