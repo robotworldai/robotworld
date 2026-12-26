@@ -50,6 +50,8 @@ python scripts/validate_harbor_model_replay.py \
 
 不传 `--source-trial` 时先生成模型轨迹、再回放，此时先替换配置中的模型占位符。`--continue-on-error` 可记录异常后继续其他题，但共享模型服务/配置故障不宜全量重复请求。复用旧 trial 时必须核对场景、种子、运行时和预算；脚本只检查部分元数据，**不能证明初始状态完全相同**。分歧需要排查，不能改分数消除。零动作单独报告；诊断步数截断的结果不能认证完整预算运行。
 
+请将每个 `*.inputs.sha256` 文件和对应的作业一起保留。脚本在启动或恢复模型及回放作业前会核对作业配置、任务文件和执行设置。回放还会核对来源 trial、episode ID 和动作分批。输入变化或旧作业缺少摘要时会报告 `blocked_or_invalid`。请换用新的 `--output` 目录，并用 `--source-trial` 指定已验证的模型 trial，以免再次调用模型。
+
 检查 `pairs.json`、两次 trial 的 `result.json`、`agent/`、`artifacts/simulation/` 和 `verifier/`。配对一致仅证明该次比较一致，不代表任务成功、普遍确定性或物理判据正确。需要成功与失败案例，基础设施异常单列。
 
 ## 发布与尚待完善

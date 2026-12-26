@@ -60,6 +60,17 @@ def completed_trial(job):
     return candidates[0].parent
 
 
+def bind_job_inputs(job, marker, **inputs):
+    """Check provenance before resuming Harbor or overwriting its inputs."""
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    if not job.exists() and not marker.exists():
+        # Record inputs before launch so interrupted jobs follow the same rule.
+        with marker.open('x') as stream:
+            stream.write(digest + '\n')
+    elif not marker.is_file() or marker.read_text().strip() != digest:
+        raise ValueError(f'Cannot verify matching inputs for {job.name}. Use a new --output directory.')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model-config', type=Path, required=True)
@@ -77,14 +88,37 @@ def main():
     if not task_paths or (args.source_trial and len(task_paths) != 1): raise ValueError('Invalid task selection')
     jobs = out/'jobs'; jobs.mkdir(exist_ok=True)
     results = []
-    def run(task, phase, agent, env):
+
+    def run(task, phase, agent, env, task_hashes, replay_input=None):
         job_name = task.name+'--'+phase
         job = jobs/job_name
+        cfg = out / (job_name + '.yaml')
+        settings = yaml.safe_dump(
+            {
+                'jobs_dir': str(jobs),
+                'n_attempts': 1,
+                'n_concurrent_trials': 1,
+                'agents': [agent],
+                'tasks': [{'path': str(task)}],
+            }
+        )
+        bind_job_inputs(
+            job,
+            cfg.with_suffix('.inputs.sha256'),
+            config=settings,
+            task=task_hashes,
+            replay=replay_input,
+            control_step_limit=env.get('WORLD_CONTROL_STEP_LIMIT') or None,
+            code_control=env.get('WORLD_CODE_CONTROL') or '0',
+            agent_interface=env.get('WORLD_AGENT_INTERFACE') or 'native-feedback-v1',
+        )
         if (job/'result.json').exists() and read(job/'result.json').get('finished_at'):
             return completed_trial(job)
-        cfg = out/(job_name+'.yaml')
-        cfg.write_text(yaml.safe_dump({'jobs_dir': str(jobs), 'n_attempts':1,
-            'n_concurrent_trials':1, 'agents':[agent], 'tasks':[{'path':str(task)}]}))
+        if replay_input is not None:
+            ref_path = out / (task.name + '--actions.json')
+            ref_path.write_text(json.dumps([replay_input['reference']], indent=2))
+            env = {**env, 'WORLD_REPLAY_REFERENCES': str(ref_path)}
+        cfg.write_text(settings)
         with (out/(job_name+'.log')).open('a') as log:
             subprocess.run([args.harbor,'run','--config',str(cfg),'--job-name',job_name],
                 cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -96,21 +130,28 @@ def main():
             spec = read(task/'tests/task.json')
             fingerprint = {str(f.relative_to(task)):hashlib.sha256(f.read_bytes()).hexdigest()
                            for f in task.rglob('*') if f.is_file()}
-            source = args.source_trial.resolve() if args.source_trial else run(task,'model',config['agents'][0],env)
+            if args.source_trial:
+                source = args.source_trial.resolve()
+            else:
+                source = run(task, 'model', config['agents'][0], env, fingerprint)
             row['source_trial'] = str(source)
             reference, original = extract(source,spec)
-            ref_path = out/(task.name+'--actions.json'); ref_path.write_text(json.dumps([reference],indent=2))
             current = {str(f.relative_to(task)):hashlib.sha256(f.read_bytes()).hexdigest()
                        for f in task.rglob('*') if f.is_file()}
             if current != fingerprint: raise ValueError('Task changed between generation and replay')
-            replay_env = {**env,'WORLD_REPLAY_REFERENCES':str(ref_path)}
+            replay_env = env.copy()
             source_cap = original.get('control_step_limit')
             if source_cap is not None: replay_env['WORLD_CONTROL_STEP_LIMIT']=str(source_cap)
             else: replay_env.pop('WORLD_CONTROL_STEP_LIMIT',None)
             row['source_control_step_limit']=source_cap
             row['source_action_batches']=len(reference['command_batches'])
-            replay = run(task,'replay',{'import_path':'agents.robotworld:RobotWorldReferenceReplayAgent'},
-                         replay_env)
+            replay_input = {
+                'source_trial': str(source),
+                'episode_id': original.get('episode_id'),
+                'reference': reference,
+            }
+            replay_agent = {'import_path': 'agents.robotworld:RobotWorldReferenceReplayAgent'}
+            replay = run(task, 'replay', replay_agent, replay_env, fingerprint, replay_input)
             result = read(replay/'result.json')
             if result.get('exception_info'): raise ValueError('Replay infrastructure error: '+str(result['exception_info']['exception_type']))
             final = read(replay/'artifacts/simulation/episode.json')
