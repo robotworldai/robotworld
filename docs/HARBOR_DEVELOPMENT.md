@@ -50,6 +50,8 @@ python scripts/validate_harbor_model_replay.py \
 
 Without `--source-trial`, the script first runs the configured model, then replays. Replace the model placeholder before doing so. `--continue-on-error` records a blocked task and proceeds; use it only when failures are not a shared provider/configuration problem. Reusing an existing trial requires matching scene, seed, runtime and budget; the script checks some metadata but **does not prove initial-state identity**. A divergence requires investigation, not a changed reward. Zero-action sources are reported separately. Diagnostic capped runs do not certify full-budget execution.
 
+Keep each `*.inputs.sha256` file with its job. Before starting or resuming a model or replay job, the script checks the job configuration, task files and execution settings. Replays also depend on the source trial, episode ID and action batches. Changed inputs and older jobs without a digest are reported as `blocked_or_invalid`. Use a new `--output` directory and pass a verified model trial with `--source-trial` to avoid another model call.
+
 Inspect `pairs.json`, both trial `result.json` files, `agent/`, `artifacts/simulation/` and `verifier/`. A match certifies only the recorded comparison: it is not task-solving success, universal determinism or correctness of the physical predicate. Check successful and unsuccessful cases and retain infrastructure errors separately.
 
 ## Release checklist and open work
